@@ -3,6 +3,13 @@
 Two small Rust programs that turn a JSON document into flat `path=value`
 property lines and back again, plus a library holding the same two functions.
 
+## Purpose
+The idea is to convert JSON into a properties-style format that standard Linux
+tools like 'sed', 'grep', 'awk', ... can edit in a pipeline, then convert it back to
+JSON at the end. This makes it easy to add array items, overwrite values, and
+remove elements. I know about 'jq', but it does not fit my workflow and
+style. Of course, it was coded by QWEN4, not me. Enjoy.
+
 | binary | does |
 | --- | --- |
 | `json2prop` | JSON to `path.path[0].leaf=value` lines |
