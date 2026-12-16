@@ -24,12 +24,13 @@ server.host="localhost"        object member
 server.ports[0]=8080           array element
 users[0].name="John"           object inside an array
 features.cache=null            null, true, false stay bare
-server.allowed_origins=[]      an empty array
+server.allowed_origins=[]      an empty array as a value
 app.limits={}                  an empty object
 ```
 
 A path is object members joined by `.` with array elements written `[index]`.
-`prop2json` reads that same shape back.
+`prop2json` reads that same shape back, and takes two more spellings inside the
+brackets for a hand-written file: `[@ADD]` and `[]`, described below.
 
 ## How values are typed
 
@@ -106,6 +107,40 @@ Turn the flag on when a reader cares about the members rather than where they
 sit; leave it off when positions carry meaning, as they do for a fixed-shape
 record such as `[lat, lon, altitude]`.
 
+## Adding items to an array
+
+A hand-edited file often knows what belongs in an array without knowing how many
+elements are already in front of it. `[@ADD]` begins a new element at the end of
+the array and `[]` goes on writing the element at the end, whichever one that is,
+so a whole item can be written without counting anything:
+
+| written | means |
+| --- | --- |
+| `[3]` | the element at position 3, counted before any element was added |
+| `[@ADD]` | begin a new element at the end of the array |
+| `[]` | go on writing the element at the end of the array, or the first while it is empty |
+
+A position written after a `[@ADD]` is still counted in the array as it stood
+before, so every added element lifts the positions written after it by one place.
+That is what keeps `item[1]` out of the new element's way. Together:
+
+```sh
+$ printf '%s\n' 'item[0].name=abcd' 'item[@ADD].name=efgh' 'item[].sub=xxxx' 'item[1].name=ijkl' \
+    | prop2json --compact
+{"item":[{"name":"abcd"},{"name":"efgh","sub":"xxxx"},{"name":"ijkl"}]}
+```
+
+The `efgh` line opens a second element, the `xxxx` line goes on filling it, and
+`ijkl` keeps its place one further down. Both spellings are always understood,
+with nothing to switch on; a file that never uses them rebuilds exactly as
+before.
+
+A `[]` asks for nothing above it. It goes into the element that was made last,
+whether a `[@ADD]` made it or a plain `item[2]` did, and into a first element
+when the array is still empty, which is the same element `item[0]` would write.
+A position that no longer lines up with the elements around it leaves a hole,
+filled with a null, or dropped altogether with `--skip-null-in-array`.
+
 ## Limits
 
 * An object key holding `.`, `[`, `]`, `=`, `"` or a newline, or one that is
@@ -122,6 +157,9 @@ record such as `[lat, lon, altitude]`.
 * A path nesting deeper than 256 steps is refused, so a hostile property file
   cannot run the rebuild out of stack. JSON nesting past 128 levels is refused
   by the JSON parser before it ever gets that far.
+* A single line that opens more than 65536 empty elements at once (`a[0]` and
+  then `a[4000000000]`) is refused for the same reason: those holes would all be
+  filled in before anything could be read out of them.
 
 ## Tests
 

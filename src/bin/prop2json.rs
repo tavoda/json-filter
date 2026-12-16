@@ -16,6 +16,17 @@ Blank lines and lines starting with `#` or `;` are skipped. A quoted value is a
 string, a value that starts with `{` or `[` is read as inline JSON, and
 anything else is read as a number, a boolean, `null` or a plain string.
 
+Inside a path, `[@ADD]` begins a new array element at the end of the array and
+`[]` goes on writing whichever element sits at the end, so a whole item can be
+written without knowing how many elements are already there. A position written
+after one of those is counted before it and moves down by one for every element
+put in front of it:
+
+  item[0].name=abcd     the first element
+  item[@ADD].name=efgh  a new one
+  item[].sub=xxxx       ...still that new one
+  item[1].name=ijkl     the next, pushed down out of its way
+
 Options:
   -c, --compact              print one line instead of indented JSON
   -s, --skip-null-in-array   leave nulls out of arrays: a gap left by a path

@@ -8,7 +8,9 @@
 //! users[0].age=30
 //! ```
 //!
-//! * A path is object members joined by `.` and array elements as `[index]`.
+//! * A path is object members joined by `.` and array elements as `[index]`,
+//!   with `[@ADD]` beginning a new element and `[]` going on with the last
+//!   one, as [`Element`] describes.
 //! * Strings are quoted with JSON escapes so that `"8080"` stays a string on
 //!   the way back; the json2prop binary takes `--raw` to write them bare.
 //! * `true`, `false`, `null`, numbers and the empty containers `{}` / `[]`
@@ -22,8 +24,32 @@ use std::collections::BTreeMap;
 pub enum Seg {
     /// Object member, e.g. `host` in `server.host`, or `age` in `users[0].age`.
     Key(String),
-    /// Array element, e.g. `3` in `ports[3]`.
-    Index(usize),
+    /// Array element, spelled `[3]`, `[@ADD]` or `[]`.
+    Index(Element),
+}
+
+/// Where a `[...]` step of a property path points inside an array.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Element {
+    /// A written position, e.g. `3` in `ports[3]`. It counts the array as it
+    /// stood before any `[@ADD]` put elements in front of it.
+    At(usize),
+    /// `[@ADD]`: begin a new element at the end of the array.
+    Add,
+    /// `[]`: go on writing the element at the end of the array, whatever put
+    /// it there, or the first one while the array is still empty.
+    Continue,
+}
+
+impl Element {
+    /// How the element was written, for putting back in an error message.
+    fn written(&self) -> String {
+        match self {
+            Element::At(at) => at.to_string(),
+            Element::Add => "@ADD".to_string(),
+            Element::Continue => String::new(),
+        }
+    }
 }
 
 /// Anything that can go wrong while flattening or unflattening.
@@ -212,6 +238,14 @@ fn short(text: &str) -> String {
 /// no real configuration comes anywhere near this.
 const MAX_DEPTH: usize = 256;
 
+/// What a bracket holds instead of a position: `[@ADD]` begins a new element.
+const APPEND: &str = "@ADD";
+
+/// How many empty elements one line may open at once. A property file that
+/// wants a big array writes it out element by element; a lone jump to a huge
+/// position would have all those holes filled with nulls, so it is refused.
+const MAX_GAP: usize = 65_536;
+
 /// Split a property path into its steps.
 ///
 /// A path may nest no deeper than [`MAX_DEPTH`] steps, which keeps a
@@ -239,9 +273,9 @@ pub fn parse_path(path: &str) -> Result<Vec<Seg>> {
             }
             b'[' => {
                 let mut j = i + 1;
-                let mut digits = String::new();
+                let mut inner = String::new();
                 while j < bytes.len() && bytes[j] != b']' {
-                    digits.push(bytes[j] as char);
+                    inner.push(bytes[j] as char);
                     j += 1;
                 }
                 if j >= bytes.len() {
@@ -250,14 +284,23 @@ pub fn parse_path(path: &str) -> Result<Vec<Seg>> {
                         short(path)
                     )));
                 }
-                let index: usize = digits.parse().map_err(|_| {
-                    Error::Parse(format!(
-                        "`{}` in `{}` is no array index",
-                        short(&digits),
-                        short(path)
-                    ))
-                })?;
-                segs.push(Seg::Index(index));
+                let element = match inner.as_str() {
+                    // `[]` carries on with the element the `[@ADD]` before it
+                    // began, whatever position that ended up at.
+                    "" => Element::Continue,
+                    APPEND => Element::Add,
+                    _ => {
+                        let at = inner.parse().map_err(|_| {
+                            Error::Parse(format!(
+                                "`{}` in `{}` is no array index",
+                                short(&inner),
+                                short(path)
+                            ))
+                        })?;
+                        Element::At(at)
+                    }
+                };
+                segs.push(Seg::Index(element));
                 i = j + 1;
                 after_index = true;
             }
@@ -346,7 +389,19 @@ enum Node {
     Empty,
     Scalar(Value),
     Object(BTreeMap<String, Node>),
-    Array(Vec<Node>),
+    Array(Array),
+}
+
+/// An array under construction, with what the `[@ADD]` and `[]` steps have
+/// recorded about it so far.
+#[derive(Default)]
+struct Array {
+    /// The elements so far, a gap left by a sparse path being `Node::Empty`.
+    items: Vec<Node>,
+    /// How many elements `[@ADD]` and `[]` have put in here. A position
+    /// written after that counts the array without them, so it moves along by
+    /// as much as has been put in front of it.
+    shift: usize,
 }
 
 impl Node {
@@ -370,9 +425,9 @@ fn as_object(node: &mut Node) -> Option<&mut BTreeMap<String, Node>> {
     }
 }
 
-fn as_array(node: &mut Node) -> Option<&mut Vec<Node>> {
+fn as_array(node: &mut Node) -> Option<&mut Array> {
     if matches!(node, Node::Empty) {
-        *node = Node::Array(Vec::new());
+        *node = Node::Array(Array::default());
     }
     match node {
         Node::Array(array) => Some(array),
@@ -404,20 +459,41 @@ fn insert(node: &mut Node, segs: &[Seg], value: Value, path: &str) -> Result<()>
             let child = object.entry(key.clone()).or_insert(Node::Empty);
             insert(child, rest, value, path)
         }
-        [Seg::Index(index), rest @ ..] => {
+        [Seg::Index(element), rest @ ..] => {
+            let written = element.written();
             let parent = node.describe();
             let array = match as_array(node) {
                 Some(array) => array,
                 None => {
                     return Err(Error::Build(format!(
-                        "`{path}` wants an array element `[{index}]` where the parent holds {parent}"
+                        "`{path}` wants an array element `[{written}]` where the parent holds {parent}"
                     )))
                 }
             };
-            while array.len() <= *index {
-                array.push(Node::Empty);
+            // Which element the step points at, and what it leaves behind for
+            // the lines that follow. A written position slides along by the
+            // number of elements put in ahead of it, which is what keeps
+            // `item[1]` clear of a new item written in front of it.
+            let index = match *element {
+                Element::At(at) => at.saturating_add(array.shift),
+                Element::Add => {
+                    let at = array.items.len();
+                    array.shift += 1;
+                    at
+                }
+                Element::Continue => array.items.len().saturating_sub(1),
+            };
+            let gap = index.saturating_sub(array.items.len());
+            if gap > MAX_GAP {
+                return Err(Error::Build(format!(
+                    "`{}` opens {gap} empty elements at once, more than the {MAX_GAP} allowed",
+                    short(path)
+                )));
             }
-            let child = &mut array[*index];
+            while array.items.len() <= index {
+                array.items.push(Node::Empty);
+            }
+            let child = &mut array.items[index];
             insert(child, rest, value, path)
         }
     }
@@ -436,6 +512,7 @@ fn into_value(node: Node, skip_nulls_in_array: bool) -> Value {
         }
         Node::Array(array) => {
             let mut items: Vec<Value> = array
+                .items
                 .into_iter()
                 .map(|child| into_value(child, skip_nulls_in_array))
                 .collect();
@@ -613,5 +690,87 @@ mod tests {
         assert!(err.contains("reserved"), "{err}");
         assert!(flatten(&json(r#"{"":1}"#), false).is_err());
         assert!(flatten(&json("42"), false).is_err());
+    }
+
+    #[test]
+    fn a_marked_line_begins_a_new_item_and_the_ones_below_it_carry_on() {
+        let text = "item[0].name=abcd\nitem[@ADD].name=efgh\nitem[].sub=xxxx\nitem[1].name=ijkl";
+        assert_eq!(
+            unflatten(text, false).unwrap(),
+            json(r#"{"item":[{"name":"abcd"},{"name":"efgh","sub":"xxxx"},{"name":"ijkl"}]}"#)
+        );
+    }
+
+    #[test]
+    fn a_position_after_a_new_item_moves_along_by_the_items_added() {
+        // the two new items take the first two places, so `a[0]` lands third
+        assert_eq!(
+            unflatten("a[@ADD]=1\na[@ADD]=2\na[0]=3", false).unwrap(),
+            json(r#"{"a":[1,2,3]}"#)
+        );
+        // and each array keeps its own count, one inside another as well
+        assert_eq!(
+            unflatten("grid[0][0]=a\ngrid[0][@ADD]=b\ngrid[1][0]=c", false).unwrap(),
+            json(r#"{"grid":[["a","b"],["c"]]}"#)
+        );
+    }
+
+    #[test]
+    fn a_position_that_does_not_line_up_leaves_a_hole_for_the_null_option() {
+        // `a[1]` is counted before the two new items, so it lands at [3]
+        assert_eq!(
+            unflatten("a[@ADD]=x\na[@ADD]=y\na[1]=z", false).unwrap(),
+            json(r#"{"a":["x","y",null,"z"]}"#)
+        );
+        // which is what --skip-null-in-array is there for
+        assert_eq!(
+            unflatten("a[@ADD]=x\na[@ADD]=y\na[1]=z", true).unwrap(),
+            json(r#"{"a":["x","y","z"]}"#)
+        );
+    }
+
+    #[test]
+    fn a_bare_bracket_goes_into_the_element_at_the_end_of_the_array() {
+        // an element that is already there, with no `[@ADD]` in sight
+        assert_eq!(
+            unflatten("a[0].name=abcd\na[].sub=xxxx", false).unwrap(),
+            json(r#"{"a":[{"name":"abcd","sub":"xxxx"}]}"#)
+        );
+        // with nothing there yet it takes the first element, the very one that
+        // writing `[0]` would have written
+        assert_eq!(unflatten("a[]=x", false).unwrap(), json(r#"{"a":["x"]}"#));
+        assert_eq!(
+            unflatten("a[0][]=x", false).unwrap(),
+            json(r#"{"a":[["x"]]}"#)
+        );
+        // after a gap it goes to the element that the gap ended with, rather
+        // than starting a new one further down
+        assert_eq!(
+            unflatten("a[0].n=1\na[2].n=2\na[].m=3", false).unwrap(),
+            json(r#"{"a":[{"n":1},null,{"n":2,"m":3}]}"#)
+        );
+    }
+
+    #[test]
+    fn a_new_item_cannot_be_added_where_a_value_already_sits() {
+        let err = unflatten("a=1\na[@ADD]=2", false).unwrap_err().to_string();
+        assert!(err.contains("wants an array element `[@ADD]`"), "{err}");
+    }
+
+    #[test]
+    fn added_items_and_skipped_nulls_work_together() {
+        assert_eq!(
+            unflatten("a[0]=null\na[@ADD].b=1", true).unwrap(),
+            json(r#"{"a":[{"b":1}]}"#)
+        );
+    }
+
+    #[test]
+    fn refuses_a_jump_that_would_fill_the_array_with_holes() {
+        let err = unflatten("a[0]=1\na[4000000000]=2", false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("empty elements"), "{err}");
+        assert!(unflatten("a[0]=1\na[100]=2", false).is_ok());
     }
 }
