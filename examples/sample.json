@@ -1,0 +1,46 @@
+{
+  "app": {
+    "name": "json-filter",
+    "workers": 4,
+    "debug": false,
+    "tagline": "flat is faster to grep"
+  },
+  "server": {
+    "host": "localhost",
+    "ports": [8080, 8081, 8443],
+    "timeouts": {
+      "read": "5s",
+      "write": "5s"
+    },
+    "tls": {
+      "cert": "server.crt",
+      "verify": true
+    },
+    "allowed_origins": []
+  },
+  "features": {
+    "auth": {
+      "enabled": true,
+      "providers": ["oauth", "saml"]
+    },
+    "cache": null
+  },
+  "users": [
+    {
+      "name": "John",
+      "age": 30,
+      "admin": true,
+      "scores": [3.5, 4]
+    },
+    {
+      "name": "Jane",
+      "age": 25,
+      "admin": false,
+      "scores": []
+    }
+  ],
+  "limits": {
+    "quota_mb": 512,
+    "note": "8080 is a string here, not a port"
+  }
+}

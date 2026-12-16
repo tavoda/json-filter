@@ -1,0 +1,29 @@
+{
+  "id": 101,
+  "name": "Alex Rivera",
+  "isActive": true,
+  "middleName": null,
+  "roles": ["editor", "reviewer"],
+  "address": {
+    "city": "Bratislava",
+    "postalCode": "82108"
+  },
+  "projects": [
+    {
+      "title": "Kuku Sample",
+      "progress": 0.85
+    },
+    {
+      "title": "Fukam Masucham",
+      "progress": 0.98
+    },
+    {
+      "title": "API Migration",
+      "progress": 0.75
+    },
+    {
+      "title": "Docs Refresh",
+      "progress": 1.0
+    }
+  ]
+}

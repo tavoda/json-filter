@@ -1,0 +1,15 @@
+[package]
+name = "json-filter"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde_json = "1"
+
+[[bin]]
+name = "json2prop"
+path = "src/bin/json2prop.rs"
+
+[[bin]]
+name = "prop2json"
+path = "src/bin/prop2json.rs"

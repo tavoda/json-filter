@@ -1,0 +1,28 @@
+# Everything Cargo generates. `target/` and not `/target` so that a workspace
+# with target directories below the root stays covered too.
+target/
+
+# Backup files rustfmt leaves behind when it is run with --backup.
+**/*.rs.bk
+
+# Debug info that MSVC builds of rustc write next to the binaries.
+*.pdb
+
+# Cargo.lock is deliberately NOT ignored. This package ships two binaries and
+# the lockfile is what makes building them reproducible. Only add it here if
+# the binaries ever go away and this turns into a library-only crate.
+
+# Coverage and profiling runs.
+coverage/
+*.profdata
+tarpaulin-report.html
+flame.svg
+perf.data
+perf.data.old
+
+# Editors and file systems.
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
